@@ -529,6 +529,13 @@ def _youtube_ydl_opts(output_dir: str, run_id: str, cookie_file: str = None,
         opts["js_runtimes"] = {"deno": {"path": deno_path}}
     proxy = os.getenv("YOUTUBE_PROXY")
     if proxy:
+        # Rotar el ID de sesión sticky por cada intento de descarga (mantiene IP fija durante la descarga)
+        import random
+        proxy = re.sub(
+            r"session-\d+",
+            lambda _: f"session-{random.randint(10000000, 99999999)}",
+            proxy,
+        )
         opts["proxy"] = proxy
     try:
         __import__("yt_dlp_ejs")
