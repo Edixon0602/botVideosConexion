@@ -2357,7 +2357,7 @@ async def handle_video(client: Client, message: Message):
                 [InlineKeyboardButton("12 Horas", callback_data=f"exp_12h_{file_id}"),
                  InlineKeyboardButton("24 Horas", callback_data=f"exp_24h_{file_id}")],
                 [InlineKeyboardButton("3 Días", callback_data=f"exp_3d_{file_id}"),
-                 InlineKeyboardButton("1 Semana", callback_data=f"exp_1w_{file_id}")],
+                 InlineKeyboardButton("5 Días", callback_data=f"exp_5d_{file_id}")],
                 [InlineKeyboardButton("Personalizada", callback_data=f"exp_cust_{file_id}")]
             ])
             
@@ -2432,7 +2432,7 @@ async def handle_add_playlist_callback(client: Client, callback_query: CallbackQ
     if copies == 1:
         await callback_query.answer("⏳ Agregando video a la Lista Musical...", show_alert=False)
     else:
-        await callback_query.answer("⏳ Agregando las 10 copias a la Lista Musical...", show_alert=False)
+        await callback_query.answer(f"⏳ Agregando las {copies} copias a la Lista Musical...", show_alert=False)
 
     # Feedback visual inmediato en el botón
     current_markup = callback_query.message.reply_markup
@@ -2879,16 +2879,29 @@ async def handle_expiration_callback(client: Client, callback_query: CallbackQue
     elif action == "3d":
         seconds = 86400 * 3
         text_confirm = "3 Días"
+    elif action == "5d":
+        seconds = 86400 * 5
+        text_confirm = "5 Días"
     elif action == "1w":
         seconds = 86400 * 7
         text_confirm = "1 Semana"
 
-    # Si se selecciona 12 Horas en un video normal (10 copias), crear 20 copias adicionales (total 30)
+    # Ajustar copias en FTP/Lista Musical según expiración (12h -> 30, 24h -> 30, 3d -> 20; 5d/cust -> 10)
+    target_copies_by_action = {
+        "12h": 30,
+        "24h": 30,
+        "3d": 20,
+    }
+    target_copies = target_copies_by_action.get(action)
     extra_copies_note = ""
     current_copies = int(info.get("copies", 1 if str(info.get("ftp_path", "")).strip("/").lower() == "youtube" else 10))
     is_youtube_video = str(info.get("ftp_path", "")).strip("/").lower() == "youtube" or current_copies <= 1
-    if action == "12h" and not is_youtube_video and not info.get("extra_12h_copies_added") and current_copies < 30:
-        await callback_query.answer("⏳ Creando 20 copias adicionales en FTP (total 30)...", show_alert=False)
+    if target_copies and not is_youtube_video and current_copies < target_copies:
+        extra_count_to_upload = target_copies - current_copies
+        await callback_query.answer(
+            f"⏳ Creando {extra_count_to_upload} copias adicionales en FTP (total {target_copies})...",
+            show_alert=False,
+        )
         current_markup = callback_query.message.reply_markup
         if current_markup and current_markup.inline_keyboard:
             wait_rows = []
@@ -2896,8 +2909,8 @@ async def handle_expiration_callback(client: Client, callback_query: CallbackQue
                 new_row = []
                 for btn in row:
                     cb = btn.callback_data or ""
-                    if cb == f"exp_12h_{file_id}":
-                        new_row.append(InlineKeyboardButton("⏳ 12 Horas (30 copias)...", callback_data=cb))
+                    if cb == f"exp_{action}_{file_id}":
+                        new_row.append(InlineKeyboardButton(f"⏳ {text_confirm} ({target_copies} copias)...", callback_data=cb))
                     else:
                         new_row.append(btn)
                 wait_rows.append(new_row)
@@ -2913,7 +2926,6 @@ async def handle_expiration_callback(client: Client, callback_query: CallbackQue
             )
             target_folder = fresh_exp_info.get("ftp_path", "")
             file_name = fresh_exp_info.get("file_name", os.path.basename(local_video_path))
-            extra_count_to_upload = 30 - current_copies
             await asyncio.to_thread(
                 upload_extra_ftp_copies,
                 local_video_path,
@@ -2923,10 +2935,9 @@ async def handle_expiration_callback(client: Client, callback_query: CallbackQue
                 extra_count_to_upload,
             )
             update_deletion_entry(file_id, {
-                "copies": 30,
-                "extra_12h_copies_added": True,
+                "copies": target_copies,
             })
-            extra_copies_note = f"\n📦 **Copias en FTP:** `30` (se agregaron {extra_count_to_upload} copias adicionales)."
+            extra_copies_note = f"\n📦 **Copias en FTP:** `{target_copies}` (se agregaron {extra_count_to_upload} copias adicionales)."
 
             if fresh_exp_info.get("playlist_added"):
                 extra_ok, extra_added = await add_files_to_vdo_playlist(
@@ -2936,19 +2947,19 @@ async def handle_expiration_callback(client: Client, callback_query: CallbackQue
                     start_index=current_copies,
                 )
                 if extra_ok:
-                    extra_copies_note += f"\n🎵 **Lista Musical:** Se agregaron también las `{extra_added}` copias nuevas (total 30)."
+                    extra_copies_note += f"\n🎵 **Lista Musical:** Se agregaron también las `{extra_added}` copias nuevas (total {target_copies})."
                 else:
-                    extra_copies_note += "\n⚠️ **Lista Musical:** Se subieron las 20 copias al FTP, pero falló añadirlas a VDO Panel."
+                    extra_copies_note += f"\n⚠️ **Lista Musical:** Se subieron las {extra_count_to_upload} copias al FTP, pero falló añadirlas a VDO Panel."
         except Exception as e_extra:
-            logger.error(f"Error creando 20 copias adicionales para 12h ({file_id}): {e_extra}")
-            # Restaurar botón 12 Horas sin marcar check
+            logger.error(f"Error creando {extra_count_to_upload} copias adicionales para {action} ({file_id}): {e_extra}")
+            # Restaurar botón sin marcar check
             if current_markup and current_markup.inline_keyboard:
                 try:
                     await callback_query.message.edit_reply_markup(reply_markup=current_markup)
                 except Exception:
                     pass
             await callback_query.message.reply_text(
-                f"❌ No se pudieron crear las 20 copias adicionales en el FTP:\n`{str(e_extra)}`"
+                f"❌ No se pudieron crear las {extra_count_to_upload} copias adicionales en el FTP:\n`{str(e_extra)}`"
             )
             return
         finally:
@@ -3824,7 +3835,7 @@ async def handle_admin_text(client: Client, message: Message):
                 [InlineKeyboardButton("12 Horas", callback_data=f"exp_12h_{file_id}"),
                  InlineKeyboardButton("24 Horas", callback_data=f"exp_24h_{file_id}")],
                 [InlineKeyboardButton("3 Días", callback_data=f"exp_3d_{file_id}"),
-                 InlineKeyboardButton("1 Semana", callback_data=f"exp_1w_{file_id}")],
+                 InlineKeyboardButton("5 Días", callback_data=f"exp_5d_{file_id}")],
                 [InlineKeyboardButton("Personalizada", callback_data=f"exp_cust_{file_id}")]
             ])
 
